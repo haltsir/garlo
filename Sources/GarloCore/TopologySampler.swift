@@ -120,6 +120,10 @@ public enum TopologySampler {
             // system-internal APFS volumes are noise for the user
             if on.hasPrefix("/System/Volumes/") && on != "/System/Volumes/Data" { continue }
             if on.hasPrefix("/private/var/") || on.hasPrefix("/Library/Developer/") { continue }
+            // Mounts flagged nobrowse are hidden from Finder (the boot container's
+            // Recovery volume lands on /Volumes/Recovery this way); listing one
+            // reads as a disk the user has never seen.
+            if st.f_flags & UInt32(MNT_DONTBROWSE) != 0 && on != "/" && on != "/System/Volumes/Data" { continue }
             let bsd = String(from.dropFirst("/dev/".count))
             let name: String = {
                 if on == "/" || on == "/System/Volumes/Data" { return "Macintosh HD" }

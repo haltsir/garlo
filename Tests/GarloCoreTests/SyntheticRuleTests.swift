@@ -100,22 +100,66 @@ enum Synthetic {
         #expect(f?.confidence == .confirmed)
     }
 
-    @Test @MainActor func hogNamesTheProcess() {
-        var ticks: [Synthetic.Tick] = []
-        for i in 0..<30 {
+    /// Torrent fills the link; `gatewayMs` is the round trip once it does.
+    static func hogTicks(gatewayMs: Double) -> [Synthetic.Tick] {
+        (0..<30).map { i in
             var t = Synthetic.Tick(netOut: 115_000_000, baudrate: 1_000_000_000)
             t.processNet = [ProcessNetSample(pid: 500, name: "Torrent", bytesIn: 0, bytesOut: UInt64(i) * 100_000_000),
                             ProcessNetSample(pid: 501, name: "Safari", bytesIn: UInt64(i) * 1_000_000, bytesOut: 0)]
-            t.latency = i % 5 == 0 ? [LatencySample(target: .gateway, milliseconds: i < 10 ? 3 : 60)] : nil
+            t.latency = i % 5 == 0 ? [LatencySample(target: .gateway, milliseconds: i < 10 ? 3 : gatewayMs)] : nil
             t.processes = [ProcessSample(pid: 500, name: "Torrent", bundleID: "com.example.torrent", bytesRead: 0, bytesWritten: 0)]
-            ticks.append(t)
+            return t
         }
-        let engine = Synthetic.run(ticks)
+    }
+
+    @Test @MainActor func hogNamesTheProcess() {
+        let engine = Synthetic.run(Self.hogTicks(gatewayMs: 180))
         let f = engine.findings.first { $0.rule == "nethog" }
         #expect(f?.verdict.hasSuffix("is saturated by Torrent") == true)
         #expect(f?.actions.first?.title == "Pause Torrent")
         #expect(f?.actions.first?.kind == .openApp(bundleID: "com.example.torrent"))
         #expect(f?.confidence == .confirmed)
+        // One incident, one card: bufferbloat yields to the card that names the process.
+        #expect(!engine.findings.contains { $0.rule == "bufferbloat" })
+    }
+
+    /// The 8 December 2026 case: a torrent client filling the link with the
+    /// gateway still answering quickly. A busy link nobody waits behind is
+    /// the link doing its job.
+    @Test @MainActor func fullLinkWithFlatLatencySaysNothing() {
+        let engine = Synthetic.run(Self.hogTicks(gatewayMs: 28))
+        #expect(!engine.findings.contains { $0.domain == .network })
+    }
+
+    /// One process moving a steady stream on a link it does not fill.
+    static func streamTicks() -> [Synthetic.Tick] {
+        (0..<40).map { i in
+            var t = Synthetic.Tick(netIn: 600_000, baudrate: 400_000_000)
+            t.processNet = [ProcessNetSample(pid: 600, name: "Player", bytesIn: UInt64(i) * 600_000, bytesOut: 0)]
+            t.latency = i % 5 == 0 ? [LatencySample(target: .gateway, milliseconds: 3)] : nil
+            return t
+        }
+    }
+
+    /// 903 cards in the maintainer's history said "the remote end is the
+    /// limit" for streams and syncs that were simply not filling the link.
+    @Test @MainActor func transferBelowTheLinkRateSaysNothing() {
+        let engine = Synthetic.run(Self.streamTicks())
+        #expect(engine.findings.isEmpty)
+    }
+
+    @Test @MainActor func remoteEndNeedsAFasterThroughputTest() {
+        var w = Synthetic.run(Self.streamTicks()).window
+        let url = ThroughputTest.defaultURL
+        w.throughputTest = ThroughputTest.Result(at: Date(), url: url, bytesPerSec: 1_000_000, seconds: 5, error: nil)
+        #expect(PathOrRemoteRule().evaluate(w).isEmpty)
+        w.throughputTest = ThroughputTest.Result(at: Date(), url: url, bytesPerSec: 12_000_000, seconds: 5, error: nil)
+        let c = PathOrRemoteRule().evaluate(w).first
+        #expect(c?.verdict == "The remote end is the limit for Player")
+        #expect(c?.severity == .notice)
+        #expect(c?.confirmedBy != nil)
+        w.throughputTest = ThroughputTest.Result(at: Date().addingTimeInterval(-3600), url: url, bytesPerSec: 12_000_000, seconds: 5, error: nil)
+        #expect(PathOrRemoteRule().evaluate(w).isEmpty)
     }
 
     @Test @MainActor func swappingIsStalledAndConfirmedByBootDiskWrites() {

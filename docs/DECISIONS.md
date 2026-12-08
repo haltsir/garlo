@@ -28,7 +28,7 @@ Product and engineering decisions with the reason behind each, so nobody re-liti
 
 **Disks are judged by queue-adjusted service time, not raw latency.** Total time delta over the interval is the average queue depth; service time is latency divided by depth. USB RAID enclosures run depths in the hundreds and are healthy. Raw latency blamed a healthy disk under a burst (the Troy case).
 
-**Quiet rules.** One process saturating its own spinning disk is its workload, not a finding, until service time climbs or a second process waits. Read-only mounts and volumes without a physical disk are never "full".
+**Quiet rules.** One process saturating its own spinning disk is its workload, not a finding, until service time climbs or a second process waits. Read-only mounts and volumes without a physical disk are never "full". Volumes mounted nobrowse (hidden from Finder, such as the boot container's Recovery volume) are not listed at all. The network follows the same idea: a process filling the link is its workload until the gateway round trip shows others waiting, and a transfer that does not fill the link is not "limited by the remote end" unless a throughput test the user started ran several times faster. Before this the remote rule alone wrote 903 cards into one history, for streams, syncs and a torrent client.
 
 **Fixtures are anonymised before commit.** Recordings carry every open-file path and process name on the machine. `Tools/scrub-fixture.py` replaces them; the machine's own volume and drive names live only in the gitignored `Tools/scrub-renames.json`. No raw recording and no screenshot with real file names is ever published.
 

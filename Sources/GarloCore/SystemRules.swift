@@ -10,6 +10,8 @@ public enum SystemThresholds {
     public static let wifiWeakRSSI = -75
     public static let wifiBusyFraction = 0.5
     public static let bufferbloatMs = 100.0
+    public static let remoteTestMaxAge = 600.0   // seconds a throughput test stays evidence
+    public static let remoteTestFactor = 3.0
     public static let lossFraction = 0.005
     public static let dnsSlowMs = 300.0
     public static let cpuSaturation = 0.9
@@ -88,7 +90,10 @@ func showAction(_ name: String, bundleID: String?) -> Action {
 
 // MARK: - Network
 
-/// One process is taking the whole link.
+/// One process fills the link and everything interactive pays for it.
+/// A full link on its own is not a finding: a bulk transfer is meant to
+/// take what the link gives. The card opens only once the gateway round
+/// trip shows the others waiting.
 public struct NetworkHogRule: Rule {
     public let id = "nethog"
     public init() {}
@@ -97,35 +102,26 @@ public struct NetworkHogRule: Rule {
         let T = SystemThresholds.self
         guard let latest = w.primaryRate, let avg = w.networkAverage(interface: latest.name, last: T.window),
               let util = avg.utilisation, util >= T.hogUtilisation, w.networkRates(interface: latest.name, last: T.window).count >= 5 else { return [] }
-        let label = w.interfaceLabel(latest.name)
+        let gw = w.latencies(.gateway).compactMap(\.milliseconds)
+        guard gw.count >= 2, let idle = gw.min(), let underLoad = gw.last, underLoad >= idle + T.bufferbloatMs else { return [] }
         let procs = w.processNetRates(last: T.window)
         let total = procs.map(\.bytesPerSec).reduce(0, +)
-        let top = procs.first
-        let share = (top != nil && total > 0) ? top!.bytesPerSec / total : 0
-        guard let top, share >= T.hogProcessShare else {
-            return [Candidate(rule: id, subject: label, domain: .network,
-                              verdict: "\(label) is saturated",
-                              cause: "\(label) is carrying \(Units.rate(avg.bytesPerSec)) on a \(avg.baudrate / 1_000_000) Mb/s link.",
-                              evidence: [pad(label) + "in \(Units.rate(avg.inBytesPerSec)) · out \(Units.rate(avg.outBytesPerSec)) · \(Units.percent(util)) of \(avg.baudrate / 1_000_000) Mb/s"],
-                              severity: .notice, pending: "waiting for per-process bytes to name the process")]
-        }
-        let gw = w.latencies(.gateway).compactMap(\.milliseconds)
-        let idle = gw.min() ?? 0
-        let underLoad = gw.last ?? 0
-        let inflated = gw.count >= 2 && underLoad >= idle * 2 && underLoad >= idle + 20
+        guard let top = procs.first, total > 0, top.bytesPerSec / total >= T.hogProcessShare else { return [] }
+        let share = top.bytesPerSec / total
+        let label = w.interfaceLabel(latest.name)
         let direction = top.outBytesPerSec >= top.inBytesPerSec ? "uploading" : "downloading"
         let bundle = w.bundleID(pid: top.pid)
         return [Candidate(
             rule: id, subject: label, domain: .network,
             verdict: "\(label) is saturated by \(top.name)",
-            cause: "\(top.name) is \(direction) \(Units.rate(top.bytesPerSec)), \(Units.percent(share)) of everything on the link. Everything else waits behind it.",
-            contributors: procs.prefix(3).map { Contributor(name: $0.name, detail: "\(Units.rate($0.bytesPerSec)), \(Units.percent(total > 0 ? $0.bytesPerSec / total : 0))", bundleID: w.bundleID(pid: $0.pid)) },
+            cause: "\(top.name) is \(direction) \(Units.rate(top.bytesPerSec)), \(Units.percent(share)) of everything on the link, and the round trip to the gateway is \(Units.ms(underLoad)) against \(Units.ms(idle)) idle. Everything interactive waits behind it.",
+            contributors: procs.prefix(3).map { Contributor(name: $0.name, detail: "\(Units.rate($0.bytesPerSec)), \(Units.percent($0.bytesPerSec / total))", bundleID: w.bundleID(pid: $0.pid)) },
             evidence: [pad(label) + "in \(Units.rate(avg.inBytesPerSec)) · out \(Units.rate(avg.outBytesPerSec)) · \(Units.percent(util)) of \(avg.baudrate / 1_000_000) Mb/s",
-                       pad("Gateway") + (gw.isEmpty ? "no probe yet" : "\(Units.ms(underLoad)) under load · \(Units.ms(idle)) idle")],
-            actions: [Action("Pause \(top.name)", effect: "frees the link for everything else", kind: bundle.map { .openApp(bundleID: $0) } ?? .none)],
+                       pad("Gateway") + "\(Units.ms(underLoad)) under load · \(Units.ms(idle)) idle"],
+            actions: [Action("Pause \(top.name)", effect: "frees the link for everything else", kind: bundle.map { .openApp(bundleID: $0) } ?? .none),
+                      Action("Enable smart queue management on the router", effect: "keeps latency flat under load")],
             severity: .slow,
-            confirmedBy: inflated ? "gateway latency rising under load" : nil,
-            pending: inflated ? nil : "waiting for gateway latency to rise under load"
+            confirmedBy: "gateway latency rising under load"
         )]
     }
 }
@@ -172,6 +168,8 @@ public struct BufferbloatRule: Rule {
     public func evaluate(_ w: Window) -> [Candidate] {
         let T = SystemThresholds.self
         guard let latest = w.primaryRate, let util = latest.utilisation, util >= 0.5 else { return [] }
+        // One incident, one card: the hog card names the process and carries the same advice.
+        guard NetworkHogRule().evaluate(w).isEmpty else { return [] }
         let gw = w.latencies(.gateway).compactMap(\.milliseconds)
         guard gw.count >= 3, let idle = gw.min(), let now = gw.last, now >= idle + T.bufferbloatMs else { return [] }
         let twice = gw.suffix(2).allSatisfy { $0 >= idle + T.bufferbloatMs }
@@ -194,40 +192,40 @@ public struct BufferbloatRule: Rule {
     }
 }
 
-/// A single transfer crawling on an idle link with normal latency: the
-/// remote end or the path is the limit, not this Mac. Confirmed by the
-/// opt-in throughput test reaching the link rate.
+/// A single transfer crawling while a throughput test over the same link
+/// just went several times faster: the remote end or the path is the limit,
+/// not this Mac. Without the test there is no card. Most traffic (a stream
+/// at its bitrate, a sync, a swarm of slow peers) never fills the link and
+/// is not held back by anything.
 public struct PathOrRemoteRule: Rule {
     public let id = "remote"
     public init() {}
 
     public func evaluate(_ w: Window) -> [Candidate] {
         let T = SystemThresholds.self
-        guard let latest = w.primaryRate, let avg = w.networkAverage(interface: latest.name, last: T.longWindow),
-              let util = avg.utilisation, util < 0.3, util >= 0.01,
+        guard let test = w.throughputTest, test.error == nil,
+              Date().timeIntervalSince(test.at) < T.remoteTestMaxAge,
+              let latest = w.primaryRate, let avg = w.networkAverage(interface: latest.name, last: T.longWindow),
+              let util = avg.utilisation, util < 0.3,
               w.networkRates(interface: latest.name, last: T.longWindow).count >= T.longWindow else { return [] }
         let gw = w.latencies(.gateway).compactMap(\.milliseconds)
         guard let idle = gw.min(), let now = gw.last, now < idle + 50 else { return [] }
         let procs = w.processNetRates(last: T.longWindow)
         let total = procs.map(\.bytesPerSec).reduce(0, +)
-        guard let top = procs.first, total > 0, top.bytesPerSec / total >= 0.8, top.bytesPerSec >= 200_000 else { return [] }
+        guard let top = procs.first, total > 0, top.bytesPerSec / total >= 0.8, top.bytesPerSec >= 200_000,
+              test.bytesPerSec >= top.bytesPerSec * T.remoteTestFactor else { return [] }
         let label = w.interfaceLabel(latest.name)
-        let test = w.throughputTest
-        let recent = test.map { Date().timeIntervalSince($0.at) < 600 } ?? false
-        let confirmed = recent && test!.bytesPerSec >= Double(avg.baudrate) / 8 * 0.5 && test!.bytesPerSec >= top.bytesPerSec * 3
         return [Candidate(
             rule: id, subject: top.name, domain: .network,
             verdict: "The remote end is the limit for \(top.name)",
-            cause: "\(top.name) is moving \(Units.rate(top.bytesPerSec)) while \(label) sits at \(Units.percent(util)) and latency is normal. Nothing on this Mac is holding it back."
-                + (confirmed ? " A throughput test just reached \(Units.rate(test!.bytesPerSec))." : ""),
+            cause: "\(top.name) is moving \(Units.rate(top.bytesPerSec)), and a throughput test over \(label) just reached \(Units.rate(test.bytesPerSec)) with normal latency. Nothing on this Mac is holding it back.",
             contributors: [Contributor(name: top.name, detail: Units.rate(top.bytesPerSec), bundleID: w.bundleID(pid: top.pid))],
             evidence: [pad(label) + "\(Units.rate(avg.bytesPerSec)) · \(Units.percent(util)) of \(avg.baudrate / 1_000_000) Mb/s",
                        pad("Gateway") + "\(Units.ms(now)) · idle \(Units.ms(idle))",
-                       pad("Test") + (test.map { "\(Units.rate($0.bytesPerSec)) at \(Units.clock($0.at))" } ?? "not run")],
-            actions: [Action("Run a throughput test", effect: "5 s download against your chosen endpoint", kind: .throughputTest)],
+                       pad("Test") + "\(Units.rate(test.bytesPerSec)) at \(Units.clock(test.at))"],
+            actions: [Action("Run the throughput test again", effect: "5 s download against your chosen endpoint", kind: .throughputTest)],
             severity: .notice,
-            confirmedBy: confirmed ? "throughput test reached the link" : nil,
-            pending: confirmed ? nil : "run the throughput test to confirm the link itself is fine"
+            confirmedBy: "throughput test ran \(Int(T.remoteTestFactor)) times faster"
         )]
     }
 }

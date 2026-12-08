@@ -73,7 +73,7 @@ Some cards end with a line such as "Root processes' open files are hidden withou
 
 **Storage.** A copy between two disks, judged read-bound or write-bound, with the source file's fragmentation, the processes sharing the disk, and the time left. A spinning disk saturated by small random requests. Two processes contending for one disk. A disk answering three times slower than it used to. A disk at the ceiling of its USB link, or linked below what it supports. Two enclosures on one USB controller. A volume above 80 percent full.
 
-**Network.** The link saturated by a named process. Wi-Fi as the limit, from transmit rate or signal. Bufferbloat (the link queueing under load). Packet loss. Slow DNS. A transfer limited by the remote end, confirmed by a throughput test you start yourself.
+**Network.** The link saturated by a named process, once the round trip to the router shows everything else waiting (a busy link on its own is not reported). Wi-Fi as the limit, from transmit rate or signal. Bufferbloat (the link queueing under load). Packet loss. Slow DNS. A transfer limited by the remote end, shown only after a throughput test you start yourself runs several times faster.
 
 **CPU, memory, thermal.** The app in front starved by background work. A process using all performance cores. Throttling, with the process producing the heat. An app limited to one core. Memory pressure and swapping, with the largest consumer. A process growing without bound. Low Power Mode during a heavy task. A charger that cannot sustain the load. The GPU as the limit.
 

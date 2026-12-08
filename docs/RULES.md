@@ -42,9 +42,9 @@ Needs a learned baseline (ten busy minutes, median service time over the last we
 
 Domain network. The primary interface is the one with the default route; virtual interfaces are filtered by name. Wi-Fi link rate comes from CoreWLAN because the driver's baudrate is stale.
 
-### nethog, "Link is saturated" / "Link is saturated by X"
+### nethog, "Link is saturated by X"
 
-Utilisation of the primary link at 85 percent or more over 15 s. Without a process taking 60 percent of the per-process bytes it is a notice, pending the name. With one, severity slow, confirmed when the gateway round trip rises under load. Test: `SyntheticRuleTests.hogNamesTheProcess`.
+Utilisation of the primary link at 85 percent or more over 15 s, one process taking 60 percent of the per-process bytes, and the gateway round trip at least 100 ms above its idle minimum. Severity slow, confirmed by the latency. A full link with a flat round trip is silent: a bulk transfer (a torrent client, a backup) is meant to fill the link, and nobody is waiting behind it. Tests: `SyntheticRuleTests.hogNamesTheProcess`, `fullLinkWithFlatLatencySaysNothing`.
 
 ### wifi, "Wi-Fi is the limit"
 
@@ -52,11 +52,11 @@ Over 30 s, the transmit rate is under 30 percent of what the band and width allo
 
 ### bufferbloat, "Link is queueing under load"
 
-The link at least half utilised and the gateway round trip at least 100 ms above its idle minimum. Confirmed by two consecutive inflated probes. Severity slow. Test: `bufferbloatNeedsTwoInflatedProbes`.
+The link at least half utilised and the gateway round trip at least 100 ms above its idle minimum. Confirmed by two consecutive inflated probes. Severity slow. Test: `bufferbloatNeedsTwoInflatedProbes`. Yields to nethog when that card names the process, so one incident gets one card.
 
 ### remote, "The remote end is the limit for X"
 
-Over 30 s the link is not saturated, the gateway round trip is within 50 ms of idle, and one process takes 80 percent of the traffic at 200 KB/s or more. Notice. Confirmed only by the opt-in throughput test reaching the link's rate; the card offers to run it.
+Needs a throughput test from the last 10 minutes (the opt-in one, started from Settings) that ran at least three times faster than the transfer. With that: over 30 s the link is under 30 percent used, the gateway round trip is within 50 ms of idle, and one process takes 80 percent of the traffic at 200 KB/s or more. Notice, always confirmed. Without the test the rule is silent: most traffic never fills the link (a stream at its bitrate, a sync, a swarm of slow peers) and nothing is holding it back. Tests: `transferBelowTheLinkRateSaysNothing`, `remoteEndNeedsAFasterThroughputTest`.
 
 ### loss, "Link is dropping packets"
 
